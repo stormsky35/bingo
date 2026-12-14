@@ -12,9 +12,9 @@ export const BALLS_PER_COLUMN = 15;
 /** Valor que representa o espaço central LIVRE (FREE). */
 export const FREE = 0;
 
-/** Coluna vertical, linha horizontal ou cartela cheia. */
-export type GameMode = 'column' | 'row' | 'full';
-export const GAME_MODES: readonly GameMode[] = ['column', 'row', 'full'];
+/** Coluna vertical, linha horizontal, linha OU coluna, ou cartela cheia. */
+export type GameMode = 'column' | 'row' | 'line' | 'full';
+export const GAME_MODES: readonly GameMode[] = ['column', 'row', 'line', 'full'];
 
 /**
  * Cartela 5x5 armazenada por COLUNA: card[col][row].
@@ -33,6 +33,7 @@ export type Rng = () => number;
 export const MODE_LABEL: Record<GameMode, string> = {
   column: 'Apenas Coluna',
   row: 'Apenas Linha',
+  line: 'Linha ou Coluna',
   full: 'Cartela Cheia',
 };
 
@@ -120,8 +121,11 @@ export function validateCard(card: unknown): string[] {
 
 export function patternsFor(mode: GameMode): PatternId[] {
   if (mode === 'full') return ['full'];
-  if (mode === 'row') return [1, 2, 3, 4, 5].map((r) => `row-${r}` as PatternId);
-  return LETTERS.map((l) => `col-${l}` as PatternId);
+  const rows = [1, 2, 3, 4, 5].map((r) => `row-${r}` as PatternId);
+  const cols = LETTERS.map((l) => `col-${l}` as PatternId);
+  if (mode === 'row') return rows;
+  if (mode === 'line') return [...cols, ...rows];
+  return cols;
 }
 
 export function patternLabel(p: PatternId): string {

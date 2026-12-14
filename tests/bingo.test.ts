@@ -184,6 +184,31 @@ describe('padrões de vitória', () => {
     expect(completedPatterns(CARD, new Set([1, 16, 31, 46]), 'row')).toEqual([]); // 4 de 5
   });
 
+  it('modo linha ou coluna aceita qualquer linha e qualquer coluna', () => {
+    for (let r = 0; r < 5; r++) {
+      const row = new Set(CARD.map((col) => col[r]).filter((n) => n !== FREE));
+      expect(completedPatterns(CARD, row, 'line')).toEqual([`row-${r + 1}`]);
+    }
+    LETTERS.forEach((l, c) => {
+      const col = new Set(CARD[c].filter((n) => n !== FREE));
+      expect(completedPatterns(CARD, col, 'line')).toEqual([`col-${l}`]);
+    });
+    // Linha e coluna completas ao mesmo tempo: paga as duas
+    expect(completedPatterns(CARD, new Set([1, 2, 3, 4, 5, 16, 31, 46, 61]), 'line')).toEqual(['col-B', 'row-1']);
+    // Diagonal e 4 de 5 não valem
+    expect(completedPatterns(CARD, new Set([1, 17, 49, 65]), 'line')).toEqual([]);
+    expect(completedPatterns(CARD, new Set([1, 2, 3, 4, 16, 31, 46]), 'line')).toEqual([]);
+  });
+
+  it('modo linha ou coluna: antifraude e próximo prêmio', () => {
+    const colB = [1, 2, 3, 4, 5];
+    expect(evaluateClaim(CARD, [1, 2, 3, 4], colB, 'line').reason).toBe('not-drawn');
+    expect(evaluateClaim(CARD, colB, colB, 'line').patterns).toEqual(['col-B']);
+    const more = [...colB, 16, 31, 46, 61];
+    expect(evaluateClaim(CARD, more, more, 'line', ['col-B']).patterns).toEqual(['row-1']);
+    expect(evaluateClaim(CARD, colB, colB, 'line', ['col-B']).reason).toBe('already-won');
+  });
+
   it('cartela cheia exige os 24 números', () => {
     const all = new Set(cardNumbers(CARD));
     expect(completedPatterns(CARD, all, 'full')).toEqual(['full']);
@@ -295,14 +320,18 @@ describe('evaluateClaim (antifraude)', () => {
         const drawn = balls.slice(0, k);
         const drawnSet = new Set(drawn);
         const has = (n: number) => n === FREE || drawnSet.has(n);
-        for (const mode of ['column', 'row', 'full'] as const) {
+        const anyRow = [0, 1, 2, 3, 4].some((row) => card.every((col) => has(col[row])));
+        const anyCol = card.some((col) => col.every(has));
+        for (const mode of ['column', 'row', 'line', 'full'] as const) {
           const r = evaluateClaim(card, drawn, null, mode);
           const expected =
             mode === 'full'
               ? cardNumbers(card).every((n) => drawnSet.has(n))
               : mode === 'row'
-                ? [0, 1, 2, 3, 4].some((row) => card.every((col) => has(col[row])))
-                : card.some((col) => col.every(has));
+                ? anyRow
+                : mode === 'line'
+                  ? anyRow || anyCol
+                  : anyCol;
           expect(r.ok).toBe(expected);
         }
       }

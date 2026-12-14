@@ -24,7 +24,12 @@ import {
 import { celebrate, useConnected, useHostNet, useSpeech, useToasts, useWakeLock } from '../hooks';
 import { IS_P2P, call, cx, navigate, socket, store } from '../lib';
 
-const MODE_SHORT: Record<GameMode, string> = { column: '↕ Coluna', row: '↔ Linha', full: '▦ Cartela Cheia' };
+const MODE_SHORT: Record<GameMode, string> = {
+  column: '↕ Coluna',
+  row: '↔ Linha',
+  line: '✚ Linha ou Coluna',
+  full: '▦ Cartela Cheia',
+};
 
 /** URL de entrada para os jogadores. Troca "localhost" pelo IP da rede local. */
 function useJoinUrl(code: string) {
