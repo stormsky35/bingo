@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cardNumbers, cardSignature, validateCard } from '../shared/bingo';
-import { CLAIM_COOLDOWN_MS, ROOM_TTL_MS, RoomError, RoomManager } from '../server/rooms';
+import { CLAIM_COOLDOWN_MS, ROOM_TTL_MS, RoomError, RoomManager } from '../shared/rooms';
 
 function setup() {
   let now = 1_000_000;

@@ -6,7 +6,31 @@ O anfitrião abre o painel no celular e espelha na TV. Os jogadores leem o QR Co
 |---|---|---|
 | ![Anfitrião](docs/screenshots/05-host-playing.png) | ![Jogador](docs/screenshots/04-player-marked.png) | ![Vencedor](docs/screenshots/07-host-winner.png) |
 
-## Como rodar no Wi‑Fi de casa
+## 📱 Versão HTML única (sem servidor, roda direto do celular)
+
+O arquivo **[`bingo.html`](bingo.html)** tem o jogo inteiro e não precisa de computador nem de Node:
+
+- O **celular do anfitrião é o servidor.** Ele cria a sala, sorteia e valida os BINGOs (o mesmo código antifraude) e salva a partida no próprio aparelho. Se a página recarregar, a partida continua.
+- Os **jogadores conectam direto no celular do anfitrião** por WebRTC, usando a biblioteca PeerJS. O serviço gratuito do PeerJS (`0.peerjs.com`) serve só para o “aperto de mão” inicial.
+- Todos os aparelhos precisam de internet. Pode ser Wi‑Fi ou 4G/5G, e não precisam estar na mesma rede.
+
+**Como colocar no ar (grátis, com HTTPS):** os jogadores precisam abrir o mesmo arquivo por um link, então ele tem de estar hospedado. Pelo celular, o caminho mais simples é o **GitHub Pages**:
+
+1. Crie uma conta em github.com e um repositório público, por exemplo `bingo`.
+2. Toque em **Add file → Upload files**, envie o `bingo.html` e confirme em **Commit changes**.
+3. Vá em **Settings → Pages**, escolha **Branch: main / (root)** e salve.
+4. Depois de cerca de 1 minuto, abra `https://SEU-USUARIO.github.io/bingo/bingo.html` e crie a sala. O QR Code já aponta para esse endereço.
+
+Qualquer hospedagem estática funciona: Netlify, Vercel, Cloudflare Pages, tiiny.host…
+
+> ⚠️ Abrir o arquivo direto do gerenciador de arquivos do celular (`file://…`) não serve: o QR Code apontaria para um arquivo que só existe no seu aparelho.
+
+**Dicas:**
+- Deixe o celular do anfitrião **com a tela ligada e o Bingo aberto**. Se ele sair do navegador, os jogadores ficam “reconectando” até ele voltar. A tela sempre ligada já funciona automaticamente no GitHub Pages (HTTPS).
+- Em redes muito restritas (Wi‑Fi corporativo ou de hotel), a conexão direta pode falhar. Nesse caso, use os dados móveis.
+- Para gerar o arquivo de novo depois de mudar o código, rode `npm run build:html`. O resultado sai em `dist-single/bingo.html`.
+
+## Como rodar no Wi‑Fi de casa (versão com servidor Node)
 
 Pré-requisito: **Node.js 20+**.
 
@@ -89,9 +113,12 @@ O certificado é autoassinado, então cada aparelho mostra um aviso na primeira 
 
 ```
 shared/bingo.ts      lógica pura: cartelas, padrões, validação (usada no servidor, no cliente e nos testes)
-shared/protocol.ts   contrato tipado dos eventos Socket.io
-server/rooms.ts      RoomManager: salas em memória, sorteio, antifraude, reinício (sem rede)
-server/app.ts        Express + Socket.io: eventos, reconexão, arquivos estáticos
+shared/protocol.ts   contrato tipado dos eventos
+shared/rooms.ts      RoomManager: salas em memória, sorteio, antifraude, reinício (Node e navegador)
+shared/service.ts    regras dos eventos, independentes do transporte (Socket.io ou WebRTC)
+server/app.ts        Express + Socket.io: conexões, arquivos estáticos
+client/src/p2p.ts    transporte WebRTC/PeerJS da versão HTML única (anfitrião = servidor)
+bingo.html           versão HTML única já gerada
 server/index.ts      inicialização (HTTP/HTTPS, IPs da rede)
 client/              React + Vite + Tailwind (PWA: manifest + service worker)
 tests/               Vitest: lógica, RoomManager e teste ponta a ponta com sockets reais

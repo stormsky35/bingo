@@ -21,7 +21,7 @@ import {
   Toggle,
   WakeBadge,
 } from '../components';
-import { celebrate, useConnected, useToasts, useWakeLock } from '../hooks';
+import { celebrate, useConnected, usePlayerNetError, useToasts, useWakeLock } from '../hooks';
 import { type PlayerPrefs, type PlayerSession, call, cx, navigate, socket, store, vibrate } from '../lib';
 
 type JoinRes = { playerId: string; card: Card; nickname: string };
@@ -91,14 +91,7 @@ export function Player({ code }: { code: string }) {
 
   if (!session) return <JoinForm code={code} onJoined={setSession} />;
 
-  if (!card || !state) {
-    return (
-      <main className="min-h-dvh grid place-items-center text-white/70 text-xl gap-3 content-center">
-        <ConnectionBadge connected={connected} />
-        Entrando na sala {code}…
-      </main>
-    );
-  }
+  if (!card || !state) return <Joining code={code} connected={connected} />;
 
   return (
     <Game
@@ -122,6 +115,7 @@ export function Player({ code }: { code: string }) {
 
 function JoinForm({ code, onJoined }: { code: string; onJoined: (s: PlayerSession) => void }) {
   const connected = useConnected();
+  const netError = usePlayerNetError();
   const [nickname, setNickname] = useState(store.getNickname());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -169,8 +163,9 @@ function JoinForm({ code, onJoined }: { code: string; onJoined: (s: PlayerSessio
           disabled={busy || !connected || !nickname.trim()}
           className="w-full rounded-2xl bg-yellow-400 text-slate-900 font-black text-2xl py-5 active:scale-[0.98] transition disabled:opacity-40"
         >
-          {busy ? 'Entrando…' : 'Pegar minha cartela 🎟️'}
+          {busy ? 'Entrando…' : connected ? 'Pegar minha cartela 🎟️' : 'Procurando a sala…'}
         </button>
+        {!connected && netError && <p className="text-center text-amber-300 font-semibold">{netError}</p>}
         {error && (
           <p role="alert" className="text-center text-rose-300 font-semibold">
             {error}
@@ -417,6 +412,17 @@ function Game({
           </div>
         </Modal>
       )}
+    </main>
+  );
+}
+
+function Joining({ code, connected }: { code: string; connected: boolean }) {
+  const netError = usePlayerNetError();
+  return (
+    <main className="min-h-dvh grid place-items-center text-white/70 text-xl gap-3 content-center p-6 text-center">
+      <ConnectionBadge connected={connected} />
+      Entrando na sala {code}…
+      {!connected && netError && <p className="text-amber-300 text-base font-semibold max-w-sm">{netError}</p>}
     </main>
   );
 }

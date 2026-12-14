@@ -1,6 +1,7 @@
 import confetti from 'canvas-confetti';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { socket } from './lib';
+import { IS_P2P, socket } from './lib';
+import { type HostNetStatus, p2p } from './p2p';
 
 /** Estado da conexão em tempo real. */
 export function useConnected(): boolean {
@@ -134,4 +135,35 @@ export function useToasts() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ms);
   }, []);
   return { toasts, push };
+}
+
+/** Modo P2P (anfitrião): os jogadores conseguem encontrar esta sala? */
+export function useHostNet(): { status: HostNetStatus; detail: string } | null {
+  const [st, setSt] = useState(() =>
+    IS_P2P ? { status: p2p.hostServer().status, detail: p2p.hostServer().statusDetail } : null,
+  );
+  useEffect(() => {
+    if (!IS_P2P) return;
+    const ev = p2p.hostServer().statusEvents;
+    const f = (status: HostNetStatus, detail: string) => setSt({ status, detail });
+    ev.on('change', f);
+    return () => void ev.off('change', f);
+  }, []);
+  return st;
+}
+
+/** Modo P2P (jogador): mensagem quando o anfitrião não é encontrado. */
+export function usePlayerNetError(): string {
+  const [msg, setMsg] = useState('');
+  useEffect(() => {
+    if (!IS_P2P) return;
+    const f = () => setMsg(p2p.connected ? '' : p2p.lastError);
+    socket.on('connect', f);
+    p2p.on('p2p:status', f);
+    return () => {
+      socket.off('connect', f);
+      p2p.off('p2p:status', f);
+    };
+  }, []);
+  return msg;
 }

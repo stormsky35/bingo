@@ -21,24 +21,24 @@ import {
   Toasts,
   WakeBadge,
 } from '../components';
-import { celebrate, useConnected, useSpeech, useToasts, useWakeLock } from '../hooks';
-import { call, cx, navigate, socket, store } from '../lib';
+import { celebrate, useConnected, useHostNet, useSpeech, useToasts, useWakeLock } from '../hooks';
+import { IS_P2P, call, cx, navigate, socket, store } from '../lib';
 
 /** URL de entrada para os jogadores. Troca "localhost" pelo IP da rede local. */
 function useJoinUrl(code: string) {
-  const [base, setBase] = useState(location.origin);
+  const [base, setBase] = useState(location.origin + location.pathname);
   useEffect(() => {
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-    if (!local) return;
+    if (!local || IS_P2P) return;
     fetch('/api/info')
       .then((r) => r.json())
       .then((info: { lanIps: string[] }) => {
         const ip = info.lanIps?.[0];
-        if (ip) setBase(`${location.protocol}//${ip}${location.port ? `:${location.port}` : ''}`);
+        if (ip) setBase(`${location.protocol}//${ip}${location.port ? `:${location.port}` : ''}${location.pathname}`);
       })
       .catch(() => {});
   }, []);
-  return `${base}/?room=${code}`;
+  return `${base}?room=${code}`;
 }
 
 export function Host({ code }: { code: string }) {
@@ -52,6 +52,7 @@ export function Host({ code }: { code: string }) {
   const [showQr, setShowQr] = useState(false);
   const [busy, setBusy] = useState(false);
   const joinUrl = useJoinUrl(code);
+  const net = useHostNet();
   const session = store.getHost();
 
   // Entra/reentra como anfitrião a cada (re)conexão.
@@ -156,7 +157,11 @@ export function Host({ code }: { code: string }) {
       <main className="min-h-dvh grid place-items-center p-6 text-white text-center">
         <div className="max-w-md flex flex-col gap-4">
           <p className="text-2xl font-bold">{fatal}</p>
-          <p className="text-white/60">Se o servidor foi reiniciado, as salas em memória se perdem. Crie uma nova.</p>
+          <p className="text-white/60">
+            {IS_P2P
+              ? 'A sala fica salva só no aparelho que a criou. Crie uma nova sala.'
+              : 'Se o servidor foi reiniciado, as salas em memória se perdem. Crie uma nova.'}
+          </p>
           <button
             className="rounded-2xl bg-yellow-400 text-slate-900 font-black text-xl py-4"
             onClick={() => {
@@ -216,7 +221,20 @@ export function Host({ code }: { code: string }) {
         </div>
         <div className="flex-1" />
         <WakeBadge status={wake} />
-        <ConnectionBadge connected={connected} />
+        {net ? (
+          <span
+            title={net.detail}
+            className={cx(
+              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold',
+              net.status === 'online' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/20 text-amber-200 animate-pulse',
+            )}
+          >
+            <span className={cx('w-2 h-2 rounded-full', net.status === 'online' ? 'bg-emerald-400' : 'bg-amber-300')} />
+            {net.status === 'online' ? 'Sala aberta' : net.detail || 'Abrindo sala…'}
+          </span>
+        ) : (
+          <ConnectionBadge connected={connected} />
+        )}
         {speechOk && (
           <button onClick={toggleVoice} className="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-bold" aria-pressed={voice}>
             {voice ? '🔊 Voz' : '🔇 Voz'}

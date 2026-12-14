@@ -1,14 +1,25 @@
 import { io, type Socket } from 'socket.io-client';
 import { type Letter, letterFor } from '../../shared/bingo';
 import type { ClientToServer, ServerToClient } from '../../shared/protocol';
+import { p2p } from './p2p';
 
 // ---------- Socket ----------
 
-export const socket: Socket<ServerToClient, ClientToServer> = io({
-  transports: ['websocket', 'polling'],
-  reconnectionDelay: 500,
-  reconnectionDelayMax: 3000,
-});
+/**
+ * VITE_P2P=1 gera a versão "HTML único": sem servidor, o celular do anfitrião
+ * é o servidor e os jogadores conectam nele via WebRTC (ver p2p.ts).
+ */
+export const IS_P2P = import.meta.env.VITE_P2P === '1';
+
+export const socket = (
+  IS_P2P
+    ? p2p
+    : io({
+        transports: ['websocket', 'polling'],
+        reconnectionDelay: 500,
+        reconnectionDelayMax: 3000,
+      })
+) as unknown as Socket<ServerToClient, ClientToServer>;
 
 // Ao desbloquear a tela, reconecta na hora em vez de esperar o backoff.
 const wake = () => {
@@ -96,7 +107,7 @@ export function parseRoute(): Route {
 }
 
 export function navigate(search: string) {
-  history.pushState(null, '', search ? `/?${search}` : '/');
+  history.pushState(null, '', location.pathname + (search ? `?${search}` : ''));
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 

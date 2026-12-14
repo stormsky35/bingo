@@ -1,7 +1,8 @@
 /**
- * Estado das salas em memória. Sem dependência de Socket.io para ser testável.
+ * Estado das salas em memória. Sem dependência de rede: roda no servidor Node
+ * e também no navegador do anfitrião (versão HTML única / P2P).
+ * Usa Web Crypto (globalThis.crypto), disponível no Node 20+ e nos navegadores.
  */
-import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import {
   type Card,
   type ClaimResult,
@@ -14,9 +15,9 @@ import {
   cardSignature,
   evaluateClaim,
   generateCard,
-} from '../shared/bingo';
-import type { AutoDraw, RoomState, Winner } from '../shared/protocol';
-import { AUTO_INTERVALS } from '../shared/protocol';
+} from './bingo';
+import type { AutoDraw, RoomState, Winner } from './protocol';
+import { AUTO_INTERVALS } from './protocol';
 
 export interface Player {
   id: string;
@@ -52,7 +53,35 @@ export const CLAIM_COOLDOWN_MS = 1500;
 export const ROOM_TTL_MS = 6 * 60 * 60 * 1000;
 
 /** RNG criptográfico (sorteios e cartelas imprevisíveis). */
-export const cryptoRng: Rng = () => randomInt(0, 2 ** 32) / 2 ** 32;
+export const cryptoRng: Rng = () => globalThis.crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+
+function randomBytesB64(n: number): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(n));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** UUID v4. crypto.randomUUID só existe em contexto seguro, então há fallback. */
+export function uuid(): string {
+  if (typeof globalThis.crypto.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  const b = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** Cópia serializável de uma sala (para salvar no aparelho do anfitrião). */
+export interface RoomSnapshot {
+  code: string;
+  hostToken: string;
+  mode: GameMode;
+  drawn: number[];
+  players: { id: string; nickname: string; card: Card; wins: PatternId[]; joinedAt: number }[];
+  winners: Winner[];
+  auto: AutoDraw;
+  round: number;
+  createdAt: number;
+}
 
 export interface RoomManagerOptions {
   rng?: Rng;
@@ -88,7 +117,7 @@ export class RoomManager {
     const now = this.now();
     const room: Room = {
       code: this.newCode(),
-      hostToken: randomBytes(18).toString('base64url'),
+      hostToken: randomBytesB64(18),
       mode: 'column',
       drawn: [],
       players: new Map(),
@@ -147,7 +176,7 @@ export class RoomManager {
     if (!nickname) throw new RoomError('Digite um apelido');
     if (room.players.size >= MAX_PLAYERS) throw new RoomError('Sala cheia');
     const player: Player = {
-      id: randomUUID(),
+      id: uuid(),
       nickname,
       card: this.uniqueCard(room),
       connections: 0,
@@ -230,7 +259,7 @@ export class RoomManager {
 
     player.wins.push(...result.patterns);
     const winner: Winner = {
-      id: randomUUID(),
+      id: uuid(),
       playerId: player.id,
       nickname: player.nickname,
       patterns: result.patterns,
@@ -268,6 +297,51 @@ export class RoomManager {
     this.touch(room);
   }
 
+  exportRoom(room: Room): RoomSnapshot {
+    return {
+      code: room.code,
+      hostToken: room.hostToken,
+      mode: room.mode,
+      drawn: [...room.drawn],
+      players: [...room.players.values()].map((p) => ({
+        id: p.id,
+        nickname: p.nickname,
+        card: p.card,
+        wins: [...p.wins],
+        joinedAt: p.joinedAt,
+      })),
+      winners: room.winners,
+      auto: room.auto,
+      round: room.round,
+      createdAt: room.createdAt,
+    };
+  }
+
+  /** Recria uma sala salva (ex.: o anfitrião recarregou a página). */
+  importRoom(s: RoomSnapshot): Room {
+    const existing = this.rooms.get(s.code);
+    if (existing) return existing;
+    const room: Room = {
+      code: s.code,
+      hostToken: s.hostToken,
+      mode: s.mode,
+      drawn: [...s.drawn],
+      players: new Map(
+        s.players.map((p) => [p.id, { ...p, wins: [...p.wins], connections: 0, lastClaimAt: 0 }]),
+      ),
+      winners: s.winners,
+      auto: { ...s.auto, enabled: false },
+      timer: null,
+      round: s.round,
+      hostConnections: 0,
+      createdAt: s.createdAt,
+      lastActivity: this.now(),
+    };
+    this.rooms.set(room.code, room);
+    if (s.auto.enabled) this.setAuto(room, s.auto);
+    return room;
+  }
+
   deleteRoom(code: string): void {
     const room = this.rooms.get(code);
     if (room) this.stopAuto(room);
@@ -297,8 +371,8 @@ export class RoomManager {
       players: [...room.players.values()]
         .sort((a, b) => a.joinedAt - b.joinedAt)
         .map((p) => ({ id: p.id, nickname: p.nickname, online: p.connections > 0 })),
-      winners: room.winners,
-      auto: room.auto,
+      winners: room.winners.map((w) => ({ ...w, patterns: [...w.patterns] })),
+      auto: { ...room.auto },
       round: room.round,
       hostOnline: room.hostConnections > 0,
     };
