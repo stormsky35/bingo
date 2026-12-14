@@ -92,6 +92,20 @@ describe('RoomManager', () => {
     expect(mgr.claim(room, p.id, p.card[0]).result.ok).toBe(false);
   });
 
+  it('modo linha aceita linha horizontal e recusa coluna', () => {
+    const { mgr, advance } = setup();
+    const room = mgr.createRoom();
+    mgr.setMode(room, 'row');
+    const p = mgr.join(room, 'Gil');
+    room.drawn = [...p.card[0]];
+    expect(mgr.claim(room, p.id, p.card[0]).result.ok).toBe(false);
+    advance(CLAIM_COOLDOWN_MS);
+    const row = p.card.map((col) => col[0]);
+    room.drawn = row;
+    expect(mgr.claim(room, p.id, row).result.patterns).toEqual(['row-1']);
+    expect(() => mgr.setMode(room, 'diagonal' as never)).toThrow(RoomError);
+  });
+
   it('modo cartela cheia aceita os 24', () => {
     const { mgr } = setup();
     const room = mgr.createRoom();

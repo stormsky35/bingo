@@ -2,7 +2,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type GameMode,
-  MODE_LABEL,
+  GAME_MODES,
   TOTAL_BALLS,
   ballLabel,
   cardNumbers,
@@ -23,6 +23,8 @@ import {
 } from '../components';
 import { celebrate, useConnected, useHostNet, useSpeech, useToasts, useWakeLock } from '../hooks';
 import { IS_P2P, call, cx, navigate, socket, store } from '../lib';
+
+const MODE_SHORT: Record<GameMode, string> = { column: '↕ Coluna', row: '↔ Linha', full: '▦ Cartela Cheia' };
 
 /** URL de entrada para os jogadores. Troca "localhost" pelo IP da rede local. */
 function useJoinUrl(code: string) {
@@ -203,8 +205,9 @@ export function Host({ code }: { code: string }) {
           <span className="text-emerald-400">G</span>
           <span className="text-amber-300">O</span>
         </h1>
-        <div className="flex rounded-xl bg-white/10 p-1" role="radiogroup" aria-label="Modo de jogo">
-          {(['column', 'full'] as const).map((m) => (
+        <div className="flex items-center rounded-xl bg-white/10 p-1" role="radiogroup" aria-label="Modo de jogo">
+          <span className="px-2 font-bold text-white/60 text-[min(2.6vmin,1.1rem)]">Modo:</span>
+          {GAME_MODES.map((m) => (
             <button
               key={m}
               role="radio"
@@ -215,7 +218,7 @@ export function Host({ code }: { code: string }) {
                 state.mode === m ? 'bg-yellow-400 text-slate-900' : 'text-white/70',
               )}
             >
-              Modo: {MODE_LABEL[m]}
+              {MODE_SHORT[m]}
             </button>
           ))}
         </div>

@@ -81,7 +81,8 @@ O certificado é autoassinado, então cada aparelho mostra um aviso na primeira 
 
 - **Cartela 5x5 de 75 bolas:** B 1–15, I 16–30, N 31–45 (4 números + **LIVRE** no centro), G 46–60, O 61–75. Não há números repetidos, e cada jogador da sala recebe uma cartela diferente.
 - **Modos de vitória** (o anfitrião troca quando quiser):
-  - **Apenas Coluna:** qualquer coluna vertical completa. A coluna N fecha com 4 números, porque o LIVRE já conta.
+  - **Apenas Coluna:** qualquer coluna vertical completa (B, I, N, G ou O). A coluna N fecha com 4 números, porque o LIVRE já conta.
+  - **Apenas Linha:** qualquer linha horizontal completa (linhas 1 a 5). A linha do meio fecha com 4 números, por causa do LIVRE.
   - **Cartela Cheia:** os 24 números.
 - **Antifraude no servidor:** o servidor valida o “BINGO!” usando **somente** a cartela que ele mesmo emitiu e as bolas que ele mesmo sorteou. Só contam números que estão marcados, foram sorteados e fazem parte da cartela.
   - Se houver número marcado que ainda não saiu, o pedido é recusado e o app lista esses números.
@@ -131,13 +132,13 @@ tests/               Vitest: lógica, RoomManager e teste ponta a ponta com sock
 ## Testes
 
 ```bash
-npm test           # 43 testes
+npm test           # 48 testes
 npm run typecheck
 ```
 
 Os testes cobrem:
 - 10.000 cartelas aleatórias: faixas, ausência de repetição e o LIVRE.
-- Cada coluna e a cartela cheia, com casos negativos: linha ou diagonal não vale no modo coluna, 23 de 24 não é cartela cheia, número marcado mas não sorteado é recusado.
-- Uma simulação de 300 partidas × 76 estados × 2 modos, comparada com um oráculo independente, para garantir que não há falso positivo nem falso negativo.
+- Cada coluna e a cartela cheia, com casos negativos: linha ou diagonal não vale no modo coluna, coluna ou diagonal não vale no modo linha, 23 de 24 não é cartela cheia, número marcado mas não sorteado é recusado.
+- Uma simulação de 300 partidas × 76 estados × 3 modos, comparada com um oráculo independente, para garantir que não há falso positivo nem falso negativo.
 - RoomManager: unicidade das cartelas, sorteio sem repetição, timer automático, anti-spam, reinício e limpeza de salas.
 - Fluxo completo com servidor e clientes Socket.io reais: criar sala, entrar, bingo falso, sorteio, bingo válido, reinício e reconexão.

@@ -163,6 +163,27 @@ describe('padrões de vitória', () => {
     expect(completedPatterns(CARD, diag, 'column')).toEqual([]);
   });
 
+  it('detecta cada linha horizontal completa no modo linha', () => {
+    for (let r = 0; r < 5; r++) {
+      const covered = new Set(CARD.map((col) => col[r]).filter((n) => n !== FREE));
+      expect(completedPatterns(CARD, covered, 'row')).toEqual([`row-${r + 1}`]);
+      // Linha não vale nos outros modos
+      expect(completedPatterns(CARD, covered, 'column')).toEqual([]);
+      expect(completedPatterns(CARD, covered, 'full')).toEqual([]);
+    }
+  });
+
+  it('linha do meio fecha com 4 números (LIVRE no centro)', () => {
+    expect(patternCells(CARD, 'row-3')).toEqual([3, 18, 48, 63]);
+    expect(completedPatterns(CARD, new Set([3, 18, 48, 63]), 'row')).toEqual(['row-3']);
+  });
+
+  it('coluna e diagonal NÃO valem no modo linha (sem falso positivo)', () => {
+    expect(completedPatterns(CARD, new Set([1, 2, 3, 4, 5]), 'row')).toEqual([]);
+    expect(completedPatterns(CARD, new Set([1, 17, 49, 65]), 'row')).toEqual([]);
+    expect(completedPatterns(CARD, new Set([1, 16, 31, 46]), 'row')).toEqual([]); // 4 de 5
+  });
+
   it('cartela cheia exige os 24 números', () => {
     const all = new Set(cardNumbers(CARD));
     expect(completedPatterns(CARD, all, 'full')).toEqual(['full']);
@@ -231,6 +252,20 @@ describe('evaluateClaim (antifraude)', () => {
     expect(evaluateClaim(CARD, [61, 62, 63, 64], null, 'column').ok).toBe(false);
   });
 
+  it('modo linha: aceita linha marcada e sorteada, recusa número não sorteado', () => {
+    const row1 = [1, 16, 31, 46, 61];
+    const ok = evaluateClaim(CARD, row1, row1, 'row');
+    expect(ok.ok).toBe(true);
+    expect(ok.patterns).toEqual(['row-1']);
+    const fraud = evaluateClaim(CARD, [1, 16, 31, 46], row1, 'row');
+    expect(fraud.reason).toBe('not-drawn');
+    expect(fraud.notDrawn).toEqual([61]);
+    // Depois de ganhar a linha 1, a linha 2 ainda pode ganhar
+    const both = [...row1, 2, 17, 32, 47, 62];
+    expect(evaluateClaim(CARD, both, both, 'row', ['row-1']).patterns).toEqual(['row-2']);
+    expect(closestPattern(CARD, new Set([2, 17, 32]), 'row')).toEqual({ pattern: 'row-2', missing: 2 });
+  });
+
   it('cartela cheia: só com os 24 números sorteados', () => {
     const all = cardNumbers(CARD);
     expect(evaluateClaim(CARD, all, all, 'full').ok).toBe(true);
@@ -259,12 +294,15 @@ describe('evaluateClaim (antifraude)', () => {
       for (let k = 0; k <= 75; k++) {
         const drawn = balls.slice(0, k);
         const drawnSet = new Set(drawn);
-        for (const mode of ['column', 'full'] as const) {
+        const has = (n: number) => n === FREE || drawnSet.has(n);
+        for (const mode of ['column', 'row', 'full'] as const) {
           const r = evaluateClaim(card, drawn, null, mode);
           const expected =
             mode === 'full'
               ? cardNumbers(card).every((n) => drawnSet.has(n))
-              : card.some((col) => col.every((n) => n === FREE || drawnSet.has(n)));
+              : mode === 'row'
+                ? [0, 1, 2, 3, 4].some((row) => card.every((col) => has(col[row])))
+                : card.some((col) => col.every(has));
           expect(r.ok).toBe(expected);
         }
       }

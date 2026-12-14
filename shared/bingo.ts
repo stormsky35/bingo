@@ -12,7 +12,9 @@ export const BALLS_PER_COLUMN = 15;
 /** Valor que representa o espaço central LIVRE (FREE). */
 export const FREE = 0;
 
-export type GameMode = 'column' | 'full';
+/** Coluna vertical, linha horizontal ou cartela cheia. */
+export type GameMode = 'column' | 'row' | 'full';
+export const GAME_MODES: readonly GameMode[] = ['column', 'row', 'full'];
 
 /**
  * Cartela 5x5 armazenada por COLUNA: card[col][row].
@@ -20,13 +22,17 @@ export type GameMode = 'column' | 'full';
  */
 export type Card = number[][];
 
-export type PatternId = 'col-B' | 'col-I' | 'col-N' | 'col-G' | 'col-O' | 'full';
+export type PatternId =
+  | 'col-B' | 'col-I' | 'col-N' | 'col-G' | 'col-O'
+  | 'row-1' | 'row-2' | 'row-3' | 'row-4' | 'row-5'
+  | 'full';
 
 /** Gerador de números aleatórios em [0, 1). Injetável para testes determinísticos. */
 export type Rng = () => number;
 
 export const MODE_LABEL: Record<GameMode, string> = {
   column: 'Apenas Coluna',
+  row: 'Apenas Linha',
   full: 'Cartela Cheia',
 };
 
@@ -113,16 +119,25 @@ export function validateCard(card: unknown): string[] {
 }
 
 export function patternsFor(mode: GameMode): PatternId[] {
-  return mode === 'full' ? ['full'] : LETTERS.map((l) => `col-${l}` as PatternId);
+  if (mode === 'full') return ['full'];
+  if (mode === 'row') return [1, 2, 3, 4, 5].map((r) => `row-${r}` as PatternId);
+  return LETTERS.map((l) => `col-${l}` as PatternId);
 }
 
 export function patternLabel(p: PatternId): string {
-  return p === 'full' ? 'Cartela Cheia' : `Coluna ${p.slice(4)}`;
+  if (p === 'full') return 'Cartela Cheia';
+  if (p.startsWith('row-')) return `Linha ${p.slice(4)}`;
+  return `Coluna ${p.slice(4)}`;
 }
 
 /** Números (sem FREE) que precisam estar cobertos para o padrão. */
 export function patternCells(card: Card, pattern: PatternId): number[] {
   if (pattern === 'full') return cardNumbers(card);
+  if (pattern.startsWith('row-')) {
+    // Linha horizontal: a mesma posição em cada coluna. A linha 3 tem o LIVRE.
+    const row = Number(pattern.slice(4)) - 1;
+    return card.map((col) => col[row]).filter((n) => n !== FREE);
+  }
   const col = LETTERS.indexOf(pattern.slice(4) as Letter);
   return card[col].filter((n) => n !== FREE);
 }
@@ -252,4 +267,8 @@ export const ROOM_CODE_LENGTH = 5;
 
 export function isValidRoomCode(code: string): boolean {
   return /^[A-Z0-9]{4,6}$/.test(code);
+}
+
+export function isGameMode(m: unknown): m is GameMode {
+  return GAME_MODES.includes(m as GameMode);
 }

@@ -15,6 +15,7 @@ import {
   cardSignature,
   evaluateClaim,
   generateCard,
+  isGameMode,
 } from './bingo';
 import type { AutoDraw, RoomState, Winner } from './protocol';
 import { AUTO_INTERVALS } from './protocol';
@@ -194,7 +195,7 @@ export class RoomManager {
   }
 
   setMode(room: Room, mode: GameMode): void {
-    if (mode !== 'column' && mode !== 'full') throw new RoomError('Modo inválido');
+    if (!isGameMode(mode)) throw new RoomError('Modo inválido');
     room.mode = mode;
     this.touch(room);
   }
