@@ -118,7 +118,7 @@ O certificado é autoassinado, então cada aparelho mostra um aviso na primeira 
 shared/bingo.ts      lógica pura: cartelas, padrões, validação (usada no servidor, no cliente e nos testes)
 shared/protocol.ts   contrato tipado dos eventos
 shared/rooms.ts      RoomManager: salas em memória, sorteio, antifraude, reinício (Node e navegador)
-shared/service.ts    regras dos eventos, independentes do transporte (Socket.io ou WebRTC)
+shared/service.ts    regras dos eventos, independentes do transporte (Socket.io ou relé MQTT)
 server/app.ts        Express + Socket.io: conexões, arquivos estáticos
 client/src/p2p.ts    transporte da versão HTML única (anfitrião = servidor, relé MQTT criptografado)
 client/src/mqtt.ts   cliente MQTT 3.1.1 mínimo sobre WebSocket
