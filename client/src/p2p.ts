@@ -1,32 +1,61 @@
 /**
- * Transporte P2P (WebRTC via PeerJS) para a versão "HTML único".
+ * Transporte da versão "HTML único" (sem servidor próprio).
  *
- * - O celular do ANFITRIÃO vira o servidor: roda o mesmo createRoomService do
- *   Node, guarda a sala no localStorage e aceita conexões dos jogadores.
- * - O celular do JOGADOR conecta direto no anfitrião (peer id "bingo75-CODIGO").
- * - O servidor público do PeerJS só faz o "aperto de mão" inicial; os dados do
- *   jogo trafegam direto entre os aparelhos.
+ * - O celular do ANFITRIÃO é o servidor: roda o mesmo createRoomService do
+ *   Node, guarda a sala no localStorage e responde aos jogadores.
+ * - As mensagens viajam por servidores MQTT públicos via WebSocket seguro
+ *   (WSS): funciona em qualquer rede que abra sites (4G/5G, Wi‑Fi com
+ *   isolamento...), sem depender de conexão direta entre aparelhos.
+ * - Usa vários servidores MQTT ao mesmo tempo: se um cair, segue pelos outros.
+ * - Tudo é criptografado (AES‑GCM) com chave derivada do código da sala, e o
+ *   nome do canal é um hash: quem não sabe o código não lê nem injeta nada.
  *
  * Expõe um objeto com a mesma cara do cliente socket.io usado pelas telas.
  */
-import { type DataConnection, Peer, type PeerOptions } from 'peerjs';
 import { normalizeRoomCode } from '../../shared/bingo';
 import type { RoomSnapshot } from '../../shared/rooms';
 import { type Hub, type HubSocket, type SocketData, createRoomService } from '../../shared/service';
+import { MiniMqtt, randomHex } from './mqtt';
 
-const PEER_PREFIX = 'bingo75-';
 const PING_MS = 4000;
-const DEAD_MS = 14000;
+const DEAD_MS = 15000;
+const HELLO_MS = 1500;
+const NOT_FOUND_MS = 12000;
+
+const DEFAULT_BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://test.mosquitto.org:8081/mqtt',
+];
+
+function brokers(): string[] {
+  // Permite trocar os servidores (testes ou servidor próprio):
+  // localStorage.setItem('bingo.brokers', '["wss://meu-broker:8084/mqtt"]')
+  try {
+    const custom = JSON.parse(localStorage.getItem('bingo.brokers') ?? 'null');
+    if (Array.isArray(custom) && custom.length) return custom;
+  } catch {
+    /* ignora */
+  }
+  return DEFAULT_BROKERS;
+}
 
 type Fn = (...args: any[]) => void;
 
-/** Mensagens trocadas pelo DataChannel. */
-type Msg =
-  | { t: 'emit'; e: string; a: unknown[]; id?: number }
-  | { t: 'ack'; id: number; r: unknown }
+/** Jogador → anfitrião (canal ".../h"). `c` identifica a aba do jogador. */
+type ToHost =
+  | { c: string; t: 'hello' }
+  | { c: string; t: 'emit'; e: string; a: unknown[]; id?: number }
+  | { c: string; t: 'ping' }
+  | { c: string; t: 'bye' };
+
+/** Anfitrião → jogador (canal ".../p/<c>"). */
+type ToPlayer =
+  | { t: 'welcome' }
   | { t: 'ev'; e: string; a: unknown[] }
-  | { t: 'ping' }
-  | { t: 'pong' };
+  | { t: 'ack'; id: number; r: unknown }
+  | { t: 'pong' }
+  | { t: 'reset' };
 
 class Emitter {
   private map = new Map<string, Set<Fn>>();
@@ -57,23 +86,114 @@ class Emitter {
   }
 }
 
-function peerOptions(): PeerOptions {
-  // Permite apontar para um PeerServer próprio (testes ou rede sem internet):
-  // localStorage.setItem('bingo.peerServer', '{"host":"192.168.0.10","port":9000,"path":"/","secure":false}')
-  try {
-    const custom = localStorage.getItem('bingo.peerServer');
-    if (custom) return { debug: 0, ...JSON.parse(custom) };
-  } catch {
-    /* ignora */
+// ---------------------------------------------------------------------------
+// Canal criptografado da sala
+// ---------------------------------------------------------------------------
+
+const te = new TextEncoder();
+const td = new TextDecoder();
+
+async function sha256(s: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(s)));
+}
+const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+
+/**
+ * Conexões com vários brokers + criptografia + ordem garantida das mensagens.
+ * Cada mensagem recebida informa de qual broker veio, para responder pelo mesmo.
+ */
+class RoomChannel {
+  readonly links: MiniMqtt[];
+  private key: Promise<CryptoKey | null>;
+  readonly base: Promise<string>;
+  private queue: Promise<void> = Promise.resolve();
+  onMessage: (topic: string, data: any, link: MiniMqtt) => void = () => {};
+  onState: () => void = () => {};
+
+  constructor(code: string) {
+    const secure = typeof crypto !== 'undefined' && !!crypto.subtle;
+    this.base = secure
+      ? sha256(`bingo75-topic:${code}`).then((h) => `bingo75/v1/${hex(h).slice(0, 32)}`)
+      : Promise.resolve(`bingo75/v1/plain-${code}`);
+    this.key = secure
+      ? sha256(`bingo75-key:${code}`).then((raw) =>
+          crypto.subtle.importKey('raw', raw as BufferSource, 'AES-GCM', false, ['encrypt', 'decrypt']),
+        )
+      : Promise.resolve(null);
+    this.links = brokers().map((url) => {
+      const m = new MiniMqtt(url);
+      m.onState = () => this.onState();
+      m.onMessage = (topic, payload) => {
+        // Fila: decifrar é assíncrono, mas a ordem das mensagens importa.
+        this.queue = this.queue.then(async () => {
+          const data = await this.decode(payload);
+          if (data !== undefined) this.onMessage(topic, data, m);
+        });
+      };
+      return m;
+    });
   }
-  return { debug: 0 };
+
+  get up(): number {
+    return this.links.filter((l) => l.connected).length;
+  }
+
+  start(subscribeTo: string[]) {
+    this.base.then((b) => {
+      for (const l of this.links) {
+        subscribeTo.forEach((t) => l.subscribe(`${b}/${t}`));
+        l.start();
+      }
+    });
+  }
+
+  kick() {
+    this.links.forEach((l) => l.kick());
+  }
+
+  close() {
+    this.links.forEach((l) => l.close());
+  }
+
+  async send(link: MiniMqtt | 'all', topic: string, data: unknown) {
+    const [b, payload] = await Promise.all([this.base, this.encode(data)]);
+    const targets = link === 'all' ? this.links : [link];
+    for (const l of targets) l.publish(`${b}/${topic}`, payload);
+  }
+
+  private async encode(data: unknown): Promise<Uint8Array> {
+    const plain = te.encode(JSON.stringify(data));
+    const key = await this.key;
+    if (!key) return plain;
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
+    const out = new Uint8Array(12 + ct.length);
+    out.set(iv, 0);
+    out.set(ct, 12);
+    return out;
+  }
+
+  private async decode(payload: Uint8Array<ArrayBuffer>): Promise<unknown> {
+    try {
+      const key = await this.key;
+      if (!key) return JSON.parse(td.decode(payload));
+      const plain = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: payload.slice(0, 12) },
+        key,
+        payload.slice(12),
+      );
+      return JSON.parse(td.decode(plain));
+    } catch {
+      return undefined; // lixo ou chave errada: ignora
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Lado do ANFITRIÃO: servidor dentro do navegador
 // ---------------------------------------------------------------------------
 
-/** Socket "virtual" do lado do servidor (um por conexão). */
+/** Socket "virtual" do lado do servidor (um por jogador conectado). */
 class VSocket implements HubSocket {
   data: SocketData = {};
   rooms = new Set<string>();
@@ -100,15 +220,22 @@ class VSocket implements HubSocket {
 
 export type HostNetStatus = 'starting' | 'online' | 'offline' | 'error';
 
+interface RemoteClient {
+  socket: VSocket;
+  link: MiniMqtt;
+  lastSeen: number;
+}
+
 class LocalServer {
   readonly sockets = new Set<VSocket>();
   readonly service;
-  peer: Peer | null = null;
   code: string | null = null;
   status: HostNetStatus = 'starting';
   statusDetail = '';
   readonly statusEvents = new Emitter();
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private channel: RoomChannel | null = null;
+  private clients = new Map<string, RemoteClient>();
+  private watchdog: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
     const hub: Hub = {
@@ -158,104 +285,94 @@ class LocalServer {
   }
 
   private setStatus(s: HostNetStatus, detail = '') {
+    if (this.status === s && this.statusDetail === detail) return;
     this.status = s;
     this.statusDetail = detail;
     this.statusEvents.fire('change', s, detail);
   }
 
-  /** Publica a sala na rede: peer id fixo derivado do código. */
+  private updateStatus() {
+    const up = this.channel?.up ?? 0;
+    if (up > 0) this.setStatus('online');
+    else this.setStatus('offline', 'Sem conexão com a internet. Tentando de novo…');
+  }
+
+  kick() {
+    this.channel?.kick();
+  }
+
+  /** Abre a sala na rede (canal derivado do código). */
   listen(code: string) {
-    if (this.code === code && this.peer && !this.peer.destroyed) return;
-    this.peer?.destroy();
+    if (this.code === code && this.channel) return;
+    this.channel?.close();
+    this.clients.forEach((c) => this.removeSocket(c.socket));
+    this.clients.clear();
     this.code = code;
-    this.setStatus('starting');
-    const peer = new Peer(PEER_PREFIX + code, peerOptions());
-    this.peer = peer;
+    this.setStatus('starting', 'Abrindo sala…');
 
-    peer.on('open', () => this.setStatus('online'));
-    peer.on('disconnected', () => {
-      // Perdeu o servidor de sinalização: jogadores já conectados continuam;
-      // novos precisam dele, então tentamos voltar.
-      this.setStatus('offline', 'Reconectando ao serviço de conexão…');
-      this.scheduleRetry(() => !peer.destroyed && peer.reconnect());
-    });
-    peer.on('error', (err: any) => {
-      if (err?.type === 'unavailable-id') {
-        // A sessão anterior (antes de recarregar) ainda está registrada; espera expirar.
-        this.setStatus('offline', 'Retomando a sala… (pode levar até 1 minuto)');
-        peer.destroy();
-        this.peer = null;
-        this.code = null;
-        this.scheduleRetry(() => this.listen(code), 5000);
-      } else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err?.type)) {
-        this.setStatus('offline', 'Sem internet para o serviço de conexão. Tentando de novo…');
-        this.scheduleRetry(() => {
-          if (peer.destroyed) this.listen(code);
-          else if (peer.disconnected) peer.reconnect();
-        });
-      } else if (err?.type !== 'peer-unavailable') {
-        console.warn('PeerJS', err);
-      }
-    });
-    peer.on('connection', (conn) => this.acceptConnection(conn));
-  }
+    const ch = new RoomChannel(code);
+    this.channel = ch;
+    ch.onState = () => this.updateStatus();
+    ch.onMessage = (_topic, msg: ToHost, link) => this.onPlayerMessage(msg, link);
+    ch.start(['h']);
 
-  private scheduleRetry(fn: () => void, ms = 3000) {
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null;
-      try {
-        fn();
-      } catch (err) {
-        console.warn(err);
-      }
-    }, ms);
-  }
-
-  private acceptConnection(conn: DataConnection) {
-    let socket: VSocket | null = null;
-    let lastSeen = Date.now();
-    let watchdog: ReturnType<typeof setInterval> | null = null;
-    const send = (m: Msg) => {
-      try {
-        if (conn.open) conn.send(m);
-      } catch {
-        /* conexão caindo */
-      }
-    };
-    const close = () => {
-      if (watchdog) clearInterval(watchdog);
-      if (socket) this.removeSocket(socket);
-      socket = null;
-      try {
-        conn.close();
-      } catch {
-        /* já fechada */
-      }
-    };
-    conn.on('open', () => {
-      socket = this.addSocket((e, a) => send({ t: 'ev', e, a }));
-      // Celular bloqueado não avisa que saiu: detectamos pela falta de ping.
-      watchdog = setInterval(() => {
-        if (Date.now() - lastSeen > DEAD_MS) close();
-      }, PING_MS);
-    });
-    conn.on('data', (raw) => {
-      lastSeen = Date.now();
-      const m = raw as Msg;
-      if (!socket || !m || typeof m !== 'object') return;
-      if (m.t === 'ping') send({ t: 'pong' });
-      else if (m.t === 'emit' && typeof m.e === 'string' && Array.isArray(m.a)) {
-        // Jogadores remotos só podem usar eventos de jogador.
-        if (!m.e.startsWith('player:')) {
-          if (m.id != null) send({ t: 'ack', id: m.id, r: { ok: false, error: 'Não permitido' } });
-          return;
+    if (this.watchdog) clearInterval(this.watchdog);
+    // Celular bloqueado não avisa que saiu: detectamos pela falta de ping.
+    this.watchdog = setInterval(() => {
+      const now = Date.now();
+      for (const [c, rec] of this.clients) {
+        if (now - rec.lastSeen > DEAD_MS) {
+          this.clients.delete(c);
+          this.removeSocket(rec.socket);
         }
-        socket.receive(m.e, m.a, m.id != null ? (r: unknown) => send({ t: 'ack', id: m.id!, r }) : undefined);
       }
-    });
-    conn.on('close', close);
-    conn.on('error', close);
+    }, PING_MS);
+  }
+
+  private reply(c: string, msg: ToPlayer) {
+    const rec = this.clients.get(c);
+    const ch = this.channel;
+    if (!ch) return;
+    ch.send(rec?.link ?? 'all', `p/${c}`, msg);
+  }
+
+  private onPlayerMessage(msg: ToHost, link: MiniMqtt) {
+    if (!msg || typeof msg !== 'object' || typeof msg.c !== 'string' || msg.c.length > 64) return;
+    const c = msg.c;
+    let rec = this.clients.get(c);
+
+    if (msg.t === 'hello') {
+      if (!rec) {
+        const socket = this.addSocket((e, a) => this.reply(c, { t: 'ev', e, a }));
+        rec = { socket, link, lastSeen: Date.now() };
+        this.clients.set(c, rec);
+      }
+      rec.link = link;
+      rec.lastSeen = Date.now();
+      this.reply(c, { t: 'welcome' });
+      return;
+    }
+    if (!rec) {
+      // Anfitrião recarregou ou removeu por inatividade: o jogador refaz o "hello".
+      if (msg.t !== 'bye') this.channel?.send(link, `p/${c}`, { t: 'reset' } satisfies ToPlayer);
+      return;
+    }
+    rec.link = link;
+    rec.lastSeen = Date.now();
+
+    if (msg.t === 'ping') this.reply(c, { t: 'pong' });
+    else if (msg.t === 'bye') {
+      this.clients.delete(c);
+      this.removeSocket(rec.socket);
+    } else if (msg.t === 'emit' && typeof msg.e === 'string' && Array.isArray(msg.a)) {
+      // Jogadores remotos só podem usar eventos de jogador.
+      if (!msg.e.startsWith('player:')) {
+        if (msg.id != null) this.reply(c, { t: 'ack', id: msg.id, r: { ok: false, error: 'Não permitido' } });
+        return;
+      }
+      const id = msg.id;
+      rec.socket.receive(msg.e, msg.a, id != null ? (r: unknown) => this.reply(c, { t: 'ack', id, r }) : undefined);
+    }
   }
 }
 
@@ -270,19 +387,20 @@ type Target =
 
 class P2PSocket {
   connected = true;
+  lastError = '';
   private ev = new Emitter();
   private target: Target = { kind: 'idle' };
   private server: LocalServer | null = null;
 
   // estado do jogador
-  private peer: Peer | null = null;
-  private conn: DataConnection | null = null;
+  private channel: RoomChannel | null = null;
+  private clientId = randomHex(12);
+  private link: MiniMqtt | null = null;
   private nextId = 1;
   private pending = new Map<number, Fn>();
-  private pingTimer: ReturnType<typeof setInterval> | null = null;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private loop: ReturnType<typeof setInterval> | null = null;
   private lastPong = 0;
-  private attempts = 0;
+  private searchingSince = 0;
 
   on(e: string, f: Fn) {
     this.ev.on(e, f);
@@ -328,12 +446,12 @@ class P2PSocket {
       const code = normalizeRoomCode(route.code);
       if (this.target.kind === 'player' && this.target.code === code) return;
       this.teardownHostSocket();
+      this.teardownPlayer();
       this.target = { kind: 'player', code };
       // Silencioso: chamado durante a renderização. As telas leem `connected` ao montar
-      // e recebem 'connect' quando o canal WebRTC abrir de fato.
+      // e recebem 'connect' quando o anfitrião responder.
       this.connected = false;
-      this.attempts = 0;
-      this.connectPlayer();
+      this.startPlayer(code);
     } else {
       // Home: mantém o servidor local vivo (o anfitrião pode voltar) mas solta o jogador.
       this.teardownPlayer();
@@ -355,7 +473,7 @@ class P2PSocket {
 
   emit(event: string, ...args: unknown[]) {
     const ack = typeof args[args.length - 1] === 'function' ? (args.pop() as Fn) : undefined;
-    this.send(event, args, ack ? (r: unknown) => ack(r) : undefined);
+    this.send(event, args, ack);
     return this;
   }
 
@@ -394,7 +512,7 @@ class P2PSocket {
       const copy = structuredClone(args);
       queueMicrotask(() =>
         t.vsocket.receive(event, copy, (r: unknown) => {
-          // Assim que a sala é criada, publica na rede.
+          // Assim que a sala é criada, abre o canal na rede.
           if (event === 'host:create' && (r as any)?.ok) t.server.listen((r as any).code);
           const rc = structuredClone(r);
           queueMicrotask(() => ack?.(rc));
@@ -402,10 +520,10 @@ class P2PSocket {
       );
       return;
     }
-    if (t.kind === 'player' && this.conn?.open) {
+    if (t.kind === 'player' && this.connected && this.channel && this.link) {
       const id = ack ? this.nextId++ : undefined;
       if (ack && id) this.pending.set(id, ack);
-      this.conn.send({ t: 'emit', e: event, a: args, id } satisfies Msg);
+      this.channel.send(this.link, 'h', { c: this.clientId, t: 'emit', e: event, a: args, id } satisfies ToHost);
       return;
     }
     ack?.({ ok: false, error: 'Sem conexão com o anfitrião. Tentando reconectar…' });
@@ -413,114 +531,107 @@ class P2PSocket {
 
   /** Reconexão imediata (tela desbloqueada, voltou a internet…). */
   connect() {
-    if (this.target.kind === 'player' && !this.connected) {
-      this.attempts = 0;
-      this.connectPlayer();
+    if (this.target.kind === 'player') {
+      this.channel?.kick();
+      if (!this.connected) this.sayHello();
     } else if (this.target.kind === 'host') {
-      const s = this.target.server;
-      if (s.peer?.disconnected && !s.peer.destroyed) s.peer.reconnect();
+      this.target.server.kick();
     }
   }
 
-  private connectPlayer() {
-    if (this.target.kind !== 'player') return;
-    const code = this.target.code;
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = null;
-    this.closeConn();
-
-    const go = () => {
-      if (this.target.kind !== 'player' || this.target.code !== code || !this.peer) return;
-      const conn = this.peer.connect(PEER_PREFIX + code, { reliable: true, serialization: 'json' });
-      this.conn = conn;
-      const openTimeout = setTimeout(() => {
-        if (!conn.open) this.failPlayer();
-      }, 12000);
-      conn.on('open', () => {
-        clearTimeout(openTimeout);
-        if (this.conn !== conn) return;
-        this.attempts = 0;
-        this.lastPong = Date.now();
-        this.pingTimer = setInterval(() => {
-          if (Date.now() - this.lastPong > DEAD_MS) return this.failPlayer();
-          try {
-            conn.send({ t: 'ping' } satisfies Msg);
-          } catch {
-            this.failPlayer();
-          }
-        }, PING_MS);
-        this.setConnected(true);
-      });
-      conn.on('data', (raw) => {
-        this.lastPong = Date.now();
-        const m = raw as Msg;
-        if (m.t === 'ack') {
-          const cb = this.pending.get(m.id);
-          this.pending.delete(m.id);
-          cb?.(m.r);
-        } else if (m.t === 'ev') this.ev.fire(m.e, ...m.a);
-      });
-      conn.on('close', () => this.conn === conn && this.failPlayer());
-      conn.on('error', () => this.conn === conn && this.failPlayer());
+  private startPlayer(code: string) {
+    const ch = new RoomChannel(code);
+    this.channel = ch;
+    this.searchingSince = Date.now();
+    this.lastError = '';
+    ch.onState = () => {
+      // Perdeu o broker pelo qual falava com o anfitrião: procura de novo.
+      if (this.link && !this.link.connected) this.lostHost();
+      else if (!this.connected) this.sayHello();
+      this.updateError();
     };
+    ch.onMessage = (_topic, msg: ToPlayer, link) => this.onHostMessage(msg, link);
+    ch.start([`p/${this.clientId}`]);
 
-    if (this.peer && !this.peer.destroyed && this.peer.open) go();
-    else {
-      this.peer?.destroy();
-      const peer = new Peer(peerOptions());
-      this.peer = peer;
-      peer.on('open', go);
-      peer.on('error', (err: any) => {
-        if (this.peer !== peer) return;
-        if (err?.type === 'peer-unavailable') this.failPlayer();
-        else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err?.type)) {
-          peer.destroy();
-          this.peer = null;
-          this.failPlayer();
-        }
-      });
-      peer.on('disconnected', () => {
-        if (this.peer === peer && !peer.destroyed) peer.reconnect();
-      });
+    this.loop = setInterval(() => {
+      if (this.connected) {
+        if (Date.now() - this.lastPong > DEAD_MS) return this.lostHost();
+        if (this.link) ch.send(this.link, 'h', { c: this.clientId, t: 'ping' } satisfies ToHost);
+      } else {
+        this.sayHello();
+        this.updateError();
+      }
+    }, HELLO_MS);
+  }
+
+  /** Enquanto não conectado, chama o anfitrião por todos os brokers. */
+  private sayHello() {
+    if (this.connected || !this.channel) return;
+    this.channel.send('all', 'h', { c: this.clientId, t: 'hello' } satisfies ToHost);
+  }
+
+  private updateError() {
+    if (this.connected) return;
+    const ch = this.channel;
+    const waited = Date.now() - this.searchingSince;
+    let msg = '';
+    if (ch && ch.up === 0 && waited > NOT_FOUND_MS / 2) {
+      msg = 'Sem conexão com a internet. Confira o Wi‑Fi ou os dados móveis.';
+    } else if (waited > NOT_FOUND_MS) {
+      msg = 'Anfitrião não encontrado. Confira o código e se o Bingo está aberto (e com a tela ligada) no celular do anfitrião.';
+    }
+    if (msg !== this.lastError) {
+      this.lastError = msg;
+      this.ev.fire('p2p:status');
     }
   }
 
-  private failPlayer() {
-    this.closeConn();
-    this.setConnected(false);
-    this.lastError = this.attempts >= 2 ? 'Anfitrião não encontrado. Confira o código e se o Bingo está aberto no celular dele.' : '';
-    this.ev.fire('p2p:status');
-    if (this.target.kind !== 'player' || this.retryTimer) return;
-    const delay = Math.min(1000 * 2 ** this.attempts, 8000);
-    this.attempts++;
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null;
-      this.connectPlayer();
-    }, delay);
+  private onHostMessage(msg: ToPlayer, link: MiniMqtt) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.t === 'welcome') {
+      this.link = link;
+      this.lastPong = Date.now();
+      this.lastError = '';
+      this.setConnected(true);
+      this.ev.fire('p2p:status');
+      return;
+    }
+    if (msg.t === 'reset') {
+      if (this.connected) this.lostHost();
+      else this.sayHello();
+      return;
+    }
+    if (!this.connected) return;
+    this.lastPong = Date.now();
+    if (msg.t === 'ack') {
+      const cb = this.pending.get(msg.id);
+      this.pending.delete(msg.id);
+      cb?.(msg.r);
+    } else if (msg.t === 'ev') this.ev.fire(msg.e, ...msg.a);
   }
 
-  lastError = '';
-
-  private closeConn() {
-    if (this.pingTimer) clearInterval(this.pingTimer);
-    this.pingTimer = null;
-    const conn = this.conn;
-    this.conn = null;
+  private lostHost() {
+    this.link = null;
     for (const cb of this.pending.values()) cb({ ok: false, error: 'Conexão perdida. Tente de novo.' });
     this.pending.clear();
-    try {
-      conn?.close();
-    } catch {
-      /* ok */
-    }
+    if (this.connected) this.searchingSince = Date.now();
+    this.setConnected(false);
+    this.sayHello();
   }
 
   private teardownPlayer() {
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = null;
-    this.closeConn();
-    this.peer?.destroy();
-    this.peer = null;
+    if (this.loop) clearInterval(this.loop);
+    this.loop = null;
+    if (this.channel && this.link && this.connected) {
+      this.channel.send(this.link, 'h', { c: this.clientId, t: 'bye' } satisfies ToHost);
+    }
+    const ch = this.channel;
+    this.channel = null;
+    this.link = null;
+    for (const cb of this.pending.values()) cb({ ok: false, error: 'Conexão encerrada.' });
+    this.pending.clear();
+    // Dá tempo do "bye" sair antes de fechar.
+    if (ch) setTimeout(() => ch.close(), 300);
   }
 }
 

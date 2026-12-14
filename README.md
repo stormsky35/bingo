@@ -11,8 +11,11 @@ O anfitrião abre o painel no celular e espelha na TV. Os jogadores leem o QR Co
 O arquivo **[`bingo.html`](bingo.html)** tem o jogo inteiro e não precisa de computador nem de Node:
 
 - O **celular do anfitrião é o servidor.** Ele cria a sala, sorteia e valida os BINGOs (o mesmo código antifraude) e salva a partida no próprio aparelho. Se a página recarregar, a partida continua.
-- Os **jogadores conectam direto no celular do anfitrião** por WebRTC, usando a biblioteca PeerJS. O serviço gratuito do PeerJS (`0.peerjs.com`) serve só para o “aperto de mão” inicial.
-- Todos os aparelhos precisam de internet. Pode ser Wi‑Fi ou 4G/5G, e não precisam estar na mesma rede.
+- **As mensagens passam por servidores MQTT públicos e gratuitos** via WebSocket seguro (WSS): EMQX, HiveMQ e Mosquitto, **os três ao mesmo tempo**. Se um cair, o jogo segue pelos outros. É uma conexão HTTPS comum, então funciona em qualquer rede que abra sites: 4G/5G, Wi‑Fi com isolamento entre aparelhos etc.
+- **Tudo é criptografado** (AES‑GCM) com uma chave derivada do código da sala, e o nome do canal é um hash. Quem não sabe o código não consegue ler nem injetar mensagens.
+- Todos os aparelhos precisam de internet, mas não precisam estar na mesma rede.
+
+> A primeira versão usava conexão direta entre os celulares (WebRTC/PeerJS). Em muitas redes ela falhava e os jogadores ficavam presos em “carregando”. O relé por MQTT resolve isso.
 
 **Como colocar no ar (grátis, com HTTPS):** os jogadores precisam abrir o mesmo arquivo por um link, então ele tem de estar hospedado. Pelo celular, o caminho mais simples é o **GitHub Pages**:
 
@@ -27,7 +30,7 @@ Qualquer hospedagem estática funciona: Netlify, Vercel, Cloudflare Pages, tiiny
 
 **Dicas:**
 - Deixe o celular do anfitrião **com a tela ligada e o Bingo aberto**. Se ele sair do navegador, os jogadores ficam “reconectando” até ele voltar. A tela sempre ligada já funciona automaticamente no GitHub Pages (HTTPS).
-- Em redes muito restritas (Wi‑Fi corporativo ou de hotel), a conexão direta pode falhar. Nesse caso, use os dados móveis.
+- Para usar seus próprios servidores MQTT, rode no console do navegador: `localStorage.setItem('bingo.brokers', '["wss://seu-broker/mqtt"]')`.
 - Para gerar o arquivo de novo depois de mudar o código, rode `npm run build:html`. O resultado sai em `dist-single/bingo.html`.
 
 ## Como rodar no Wi‑Fi de casa (versão com servidor Node)
@@ -117,7 +120,8 @@ shared/protocol.ts   contrato tipado dos eventos
 shared/rooms.ts      RoomManager: salas em memória, sorteio, antifraude, reinício (Node e navegador)
 shared/service.ts    regras dos eventos, independentes do transporte (Socket.io ou WebRTC)
 server/app.ts        Express + Socket.io: conexões, arquivos estáticos
-client/src/p2p.ts    transporte WebRTC/PeerJS da versão HTML única (anfitrião = servidor)
+client/src/p2p.ts    transporte da versão HTML única (anfitrião = servidor, relé MQTT criptografado)
+client/src/mqtt.ts   cliente MQTT 3.1.1 mínimo sobre WebSocket
 bingo.html           versão HTML única já gerada
 server/index.ts      inicialização (HTTP/HTTPS, IPs da rede)
 client/              React + Vite + Tailwind (PWA: manifest + service worker)

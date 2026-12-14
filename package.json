@@ -15,14 +15,12 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "build:html": "vite build --mode single && node -e \"require('fs').renameSync('dist-single/index.html','dist-single/bingo.html')\"",
-    "peer": "peerjs --port 9000 --path /"
+    "build:html": "vite build --mode single && node -e \"require('fs').renameSync('dist-single/index.html','dist-single/bingo.html')\""
   },
   "dependencies": {
     "canvas-confetti": "^1.9.4",
     "cross-env": "^10.1.0",
     "express": "^5.3.0",
-    "peerjs": "^1.5.5",
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -41,7 +39,6 @@
     "@vitejs/plugin-basic-ssl": "^2.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "concurrently": "^10.1.0",
-    "peer": "^1.0.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
